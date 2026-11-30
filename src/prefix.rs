@@ -117,7 +117,8 @@ pub trait Prefix: private::Sealed {
         cookie.name = match cookie.name {
             Indexed(i, j) => Indexed(i + len, j),
             Concrete(Borrowed(v)) => Concrete(Borrowed(&v[len..])),
-            Concrete(Owned(v)) => Concrete(Owned(v[len..].to_string())),
+            Concrete(Owned(v)) | Normalized(_, _, Owned(v)) => Concrete(Owned(v[len..].to_string())),
+            Normalized(_, _, Borrowed(v)) => Concrete(Borrowed(&v[len..])),
         };
 
         cookie
