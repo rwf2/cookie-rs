@@ -109,6 +109,9 @@ impl<'c> CookieBuilder<'c> {
 
     /// Sets the `domain` field in the cookie being built.
     ///
+    /// As with [`Cookie::set_domain()`], the value is truncated at the first
+    /// `;` or control character, if any.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -123,6 +126,9 @@ impl<'c> CookieBuilder<'c> {
     }
 
     /// Sets the `path` field in the cookie being built.
+    ///
+    /// As with [`Cookie::set_path()`], the `path` is truncated at the first `;`
+    /// or control character, if any.
     ///
     /// # Example
     ///

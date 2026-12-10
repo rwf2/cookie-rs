@@ -179,6 +179,19 @@ impl<'c> CookieStr<'c> {
     }
 }
 
+/// Truncates `string` at the first `;` or control character, if any. Neither
+/// can appear in the value of a cookie attribute.
+fn truncate_attribute(mut string: Cow<'_, str>) -> Cow<'_, str> {
+    if let Some(i) = string.find(|c: char| c == ';' || c.is_ascii_control()) {
+        match &mut string {
+            Cow::Borrowed(s) => *s = &s[..i],
+            Cow::Owned(s) => s.truncate(i),
+        }
+    }
+
+    string
+}
+
 /// Representation of an HTTP cookie.
 ///
 /// ## Constructing a `Cookie`
@@ -1037,6 +1050,14 @@ impl<'c> Cookie<'c> {
 
     /// Sets the `path` of `self` to `path`.
     ///
+    /// A `Path` cannot contain a `;` or a control character. As such, `path` is
+    /// truncated at the first `;` or control character, if any. This does not
+    /// otherwise consider whether the `Path` is valid; validation is left to
+    /// higher-level libraries, as needed.
+    ///
+    /// **Note:** A `Path` is only truncated when it is set. A parsed `Path` is
+    /// left as it was parsed.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -1047,9 +1068,17 @@ impl<'c> Cookie<'c> {
     ///
     /// c.set_path("/");
     /// assert_eq!(c.path(), Some("/"));
+    ///
+    /// // Everything from the first `;` or control character is removed.
+    /// c.set_path("/sub; Domain=crates.io");
+    /// assert_eq!(c.path(), Some("/sub"));
+    ///
+    /// // A parsed `Path` is left as it was parsed.
+    /// let c = Cookie::parse("name=value; Path=/sub\tdir").unwrap();
+    /// assert_eq!(c.path(), Some("/sub\tdir"));
     /// ```
     pub fn set_path<P: Into<Cow<'c, str>>>(&mut self, path: P) {
-        self.path = Some(CookieStr::Concrete(path.into()));
+        self.path = Some(CookieStr::Concrete(truncate_attribute(path.into())));
     }
 
     /// Unsets the `path` of `self`.
@@ -1074,6 +1103,14 @@ impl<'c> Cookie<'c> {
 
     /// Sets the `domain` of `self` to `domain`.
     ///
+    /// A `Domain` cannot contain a `;` or a control character. As such,
+    /// `domain` is truncated at the first `;` or control character, if any.
+    /// This does not otherwise consider whether the `Domain` is valid;
+    /// validation is left to higher-level libraries, as needed.
+    ///
+    /// **Note:** A `Domain` is only truncated when it is set. A parsed `Domain`
+    /// is left as it was parsed.
+    ///
     /// # Example
     ///
     /// ```
@@ -1084,9 +1121,17 @@ impl<'c> Cookie<'c> {
     ///
     /// c.set_domain("rust-lang.org");
     /// assert_eq!(c.domain(), Some("rust-lang.org"));
+    ///
+    /// // Everything from the first `;` or control character is removed.
+    /// c.set_domain("crates.io; Path=/");
+    /// assert_eq!(c.domain(), Some("crates.io"));
+    ///
+    /// // A parsed `Domain` is left as it was parsed.
+    /// let c = Cookie::parse("name=value; Domain=crates\t.io").unwrap();
+    /// assert_eq!(c.domain(), Some("crates\t.io"));
     /// ```
     pub fn set_domain<D: Into<Cow<'c, str>>>(&mut self, domain: D) {
-        self.domain = Some(CookieStr::Concrete(domain.into()));
+        self.domain = Some(CookieStr::Concrete(truncate_attribute(domain.into())));
     }
 
     /// Unsets the `domain` of `self`.
@@ -1766,6 +1811,65 @@ mod tests {
         assert_eq!(&c.to_string(), "foo=bar; SameSite=None");
         c.set_secure(true);
         assert_eq!(&c.to_string(), "foo=bar; SameSite=None; Secure");
+    }
+
+    #[test]
+    fn attributes_truncated() {
+        let cases = [
+            ("/", "/"),
+            ("", ""),
+            ("/a b/c", "/a b/c"),
+            ("/app; Domain=evil.example", "/app"),
+            ("/app;v=2/x", "/app"),
+            (";", ""),
+            ("/a\r\nSet-Cookie: admin=1", "/a"),
+            ("/a\nb", "/a"),
+            ("/a\tb", "/a"),
+            ("/a\0b", "/a"),
+            ("/a\x7fb", "/a"),
+            ("/caf\u{e9}; Secure", "/caf\u{e9}"),
+        ];
+
+        for (input, expected) in cases {
+            let mut c = Cookie::new("foo", "bar");
+            c.set_path(input);
+            assert_eq!(c.path(), Some(expected), "borrowed {:?}", input);
+
+            c.set_path(input.to_string());
+            assert_eq!(c.path(), Some(expected), "owned {:?}", input);
+
+            c.set_domain(input);
+            assert_eq!(c.domain(), Some(expected), "borrowed {:?}", input);
+
+            c.set_domain(input.to_string());
+            assert_eq!(c.domain(), Some(expected), "owned {:?}", input);
+
+            let c = Cookie::build(("foo", "bar")).path(input).domain(input).build();
+            assert_eq!(c.path(), Some(expected), "builder {:?}", input);
+            assert_eq!(c.domain(), Some(expected), "builder {:?}", input);
+        }
+    }
+
+    #[test]
+    fn attributes_cannot_inject() {
+        let c = Cookie::build(("sid", "abc"))
+            .path("/app; Domain=evil.example; SameSite=None")
+            .domain("example.com; Path=/; Max-Age=999999")
+            .build();
+
+        let string = c.to_string();
+        assert_eq!(string, "sid=abc; Path=/app; Domain=example.com");
+        #[cfg(feature = "percent-encode")]
+        assert_eq!(c.encoded().to_string(), string);
+
+        let parsed = Cookie::parse(string).unwrap();
+        assert_eq!(parsed.path(), Some("/app"));
+        assert_eq!(parsed.domain(), Some("example.com"));
+        assert_eq!(parsed.same_site(), None);
+        assert_eq!(parsed.max_age(), None);
+
+        let c = Cookie::build(("sid", "abc")).path("/a\r\nSet-Cookie: admin=1").build();
+        assert_eq!(c.to_string(), "sid=abc; Path=/a");
     }
 
     #[test]
