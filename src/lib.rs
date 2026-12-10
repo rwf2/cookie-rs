@@ -99,7 +99,7 @@ use std::ascii::AsciiExt;
 
 use time::{Duration, OffsetDateTime, UtcOffset, macros::datetime};
 
-use crate::parse::parse_cookie;
+use crate::parse::{parse_cookie, trim_name};
 pub use crate::parse::ParseError;
 pub use crate::builder::CookieBuilder;
 pub use crate::jar::{CookieJar, Delta, Iter};
@@ -330,6 +330,11 @@ impl<'c> Cookie<'c> {
 
     /// Parses a `Cookie` from the given HTTP cookie header value string. Does
     /// not perform any percent-decoding.
+    ///
+    /// If trimming leading whitespace would give the name a cookie [`prefix`],
+    /// only spaces and horizontal tabs are trimmed. If the remaining leading
+    /// whitespace contains an invalid control character, parsing fails with
+    /// [`ParseError::InvalidControl`].
     ///
     /// # Example
     ///
@@ -1457,10 +1462,12 @@ impl<'c> Iterator for SplitCookies<'c> {
                 continue;
             }
 
-            return Some(match self.string {
-                Cow::Borrowed(s) => parse_cookie(s[i..j].trim(), self.decode),
-                Cow::Owned(ref s) => parse_cookie(s[i..j].trim().to_owned(), self.decode),
-            })
+            let pair = match self.string {
+                Cow::Borrowed(s) => trim_name(&s[i..j]).map(Cow::Borrowed),
+                Cow::Owned(ref s) => trim_name(&s[i..j]).map(|s| Cow::Owned(s.to_owned())),
+            };
+
+            return Some(pair.and_then(|s| parse_cookie(s, self.decode)));
         }
 
         None

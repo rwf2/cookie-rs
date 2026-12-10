@@ -44,6 +44,8 @@ pub enum ParseError {
     EmptyName,
     /// Decoding the cookie's name or value resulted in invalid UTF-8.
     Utf8Error(Utf8Error),
+    /// The cookie's name contained an invalid control character before a cookie prefix.
+    InvalidControl,
     /// The cookie's name contained a percent-encoded cookie prefix.
     EncodedPrefix,
 }
@@ -57,6 +59,7 @@ impl ParseError {
             ParseError::Utf8Error(_) => {
                 "decoding the cookie's name or value resulted in invalid UTF-8"
             }
+            ParseError::InvalidControl => "cookie contains an invalid control character",
             ParseError::EncodedPrefix => {
                 "decoding the cookie's name resulted in a cookie prefix"
             }
@@ -82,18 +85,37 @@ impl Error for ParseError {
     }
 }
 
+// The cookie prefixes spec'd in RFC 6265bis followed by those spec'd in
+// https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-layered-cookies.
+const PREFIXES: [&str; 4] = ["__Host-", "__Secure-", "__Http-", "__Host-Http-"];
+
+fn has_prefix(name: &str, prefix: &str) -> bool {
+    name.get(..prefix.len()).map_or(false, |start| start.eq_ignore_ascii_case(prefix))
+}
+
+/// Trims a name or name/value pair without giving the name a cookie prefix.
+pub(crate) fn trim_name(s: &str) -> Result<&str, ParseError> {
+    let s = s.trim_end().trim_start_matches(&[' ', '\t'][..]);
+    let name = s.trim_start();
+    if s.len() == name.len() || !PREFIXES.iter().any(|p| has_prefix(name, p)) {
+        return Ok(name);
+    }
+
+    // Keep the leading whitespace the browser saw unless it contains an
+    // invalid control character, which cannot be written back in a header.
+    let leading = &s.as_bytes()[..s.len() - name.len()];
+    if leading.iter().any(|&b| b.is_ascii_control() && b != b'\t') {
+        return Err(ParseError::InvalidControl);
+    }
+
+    Ok(s)
+}
+
 #[cfg(feature = "percent-encode")]
 fn name_val_decoded(
     name: &str,
     val: &str
 ) -> Result<Option<(CookieStr<'static>, CookieStr<'static>)>, ParseError> {
-    // The cookie prefixes spec'd in RFC 6265bis followed by those spec'd in
-    // https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-layered-cookies.
-    const PREFIXES: [&str; 4] = ["__Host-", "__Secure-", "__Http-", "__Host-Http-"];
-
-    let has_prefix = |name: &str, prefix: &str| name.get(..prefix.len())
-        .map_or(false, |start| start.eq_ignore_ascii_case(prefix));
-
     let decoded_name = percent_decode(name.as_bytes()).decode_utf8()?;
     let decoded_value = percent_decode(val.as_bytes()).decode_utf8()?;
 
@@ -131,7 +153,7 @@ fn parse_inner<'c>(s: &str, decode: bool) -> Result<Cookie<'c>, ParseError> {
     // Determine the name = val.
     let key_value = attributes.next().expect("first str::split().next() returns Some");
     let (name, value) = match key_value.find('=') {
-        Some(i) => (key_value[..i].trim(), key_value[(i + 1)..].trim()),
+        Some(i) => (trim_name(&key_value[..i])?, key_value[(i + 1)..].trim()),
         None => return Err(ParseError::MissingPair)
     };
 
@@ -479,6 +501,38 @@ mod tests {
         expected.set_expires(bad_expires);
         assert_ne_parse!(" foo=bar ;HttpOnly; Secure; Max-Age=4; Path=/foo; \
             Domain=foo.com; Expires=Wed, 21 Oct 2015 07:28:00 GMT", unexpected);
+    }
+
+    #[test]
+    fn whitespace_before_prefix() {
+        use crate::ParseError;
+
+        let cases = [
+            (" \t__Host-id\t ", "__Host-id"),
+            (" \t\u{a0}__Host-id ", "\u{a0}__Host-id"),
+            ("\u{2003}__sEcUrE-id", "\u{2003}__sEcUrE-id"),
+            ("\u{3000}__Http-id", "\u{3000}__Http-id"),
+            ("\u{a0}__Host-Http-id", "\u{a0}__Host-Http-id"),
+            ("\u{a0}ordinary\u{2003}", "ordinary"),
+        ];
+
+        for (name, expected) in cases {
+            let pair = format!("{}=\u{a0}value\u{a0}", name);
+            let cookie = Cookie::parse(&*pair).unwrap();
+            assert_eq!(cookie.name_value(), (expected, "value"));
+            assert_eq!(cookie.name_raw(), Some(expected));
+
+            let header = format!("a=1;{};\u{a0};b=2", pair);
+            let expected = [Ok(Cookie::new("a", "1")), Ok(cookie), Ok(Cookie::new("b", "2"))];
+            assert_eq!(Cookie::split_parse(&*header).collect::<Vec<_>>(), expected);
+            assert_eq!(Cookie::split_parse(header.clone()).collect::<Vec<_>>(), expected);
+            #[cfg(feature = "percent-encode")]
+            assert_eq!(Cookie::split_parse_encoded(&*header).collect::<Vec<_>>(), expected);
+        }
+
+        let mut cookies = Cookie::split_parse("\r__Host-id=1; ordinary=2\r\n");
+        assert_eq!(cookies.next(), Some(Err(ParseError::InvalidControl)));
+        assert_eq!(cookies.next(), Some(Ok(Cookie::new("ordinary", "2"))));
     }
 
     #[test]
