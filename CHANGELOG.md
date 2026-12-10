@@ -1,5 +1,95 @@
 # Version 0.18
 
+## Version 0.18.4 (Dec 11, 2026)
+
+### Changes and Fixes
+
+  * `Cookie::parse_encoded()` and `Cookie::split_parse_encoded()` no longer
+    parse a name that only has a cookie prefix after decoding.
+
+    Browsers do not decode a cookie's name and thus only enforce a cookie
+    prefix, i.e, `__Host-`, if the name has the prefix before it is decoded.
+    Previously, a name such as `%5F%5FHost-name` was decoded to `__Host-name`,
+    and the cookie was returned by `PrefixedJar::get()` as if it were
+    prefixed. Parsing such a name now fails with the new
+    `ParseError::EncodedPrefix`:
+
+      * `%5F%5FHost-name=value` now fails to parse. Previously, it was parsed
+        as a cookie named `__Host-name`.
+      * `__Host-my%20name=value` is parsed as a cookie named `__Host-my name`,
+        as before: the name has the prefix before it is decoded.
+
+    This applies to the `__Host-`, `__Secure-`, `__Http-`, and `__Host-Http-`
+    prefixes. `Cookie::parse()` and `Cookie::split_parse()`, which do not
+    decode, are unaffected. Cookies written with `Cookie::encoded()` are also
+    unaffected: a cookie prefix is never encoded.
+
+  * Only spaces and horizontal tabs are trimmed before a cookie prefix when
+    parsing.
+
+    RFC 6265 defines whitespace as spaces and horizontal tabs. As such,
+    browsers accept a cookie with a name of a non-breaking space (`\u{a0}`)
+    followed by `__Host-name` without any of the restrictions of `__Host-`.
+    Previously, all Unicode whitespace was trimmed: the cookie was parsed as a
+    cookie named `__Host-name` and returned by `PrefixedJar::get()` as if it
+    were prefixed. Now, if trimming all of the whitespace before a name
+    results in a name with a cookie prefix, only spaces and horizontal tabs
+    are trimmed. Any other whitespace is preserved as part of the name. If the
+    preserved whitespace contains a control character, parsing fails with the
+    new `ParseError::InvalidControl`, as required by RFC 6265bis:
+
+      * `" \t__Host-name=value"` is parsed as a cookie named `__Host-name`, as
+        before.
+      * `"\u{a0}__Host-name=value"` is now parsed as a cookie named
+        `\u{a0}__Host-name`. Previously, it was parsed as a cookie named
+        `__Host-name`.
+      * `"\r__Host-name=value"` now fails to parse. Previously, it was parsed
+        as a cookie named `__Host-name`.
+      * `"\u{a0}name=value"` is parsed as a cookie named `name`, as before.
+
+    Names that trimming does not give a cookie prefix, as well as values and
+    attributes, are unaffected: all Unicode whitespace surrounding them
+    continues to be trimmed.
+
+  * `Path` and `Domain` values are truncated at the first `;` or control
+    character when set.
+
+    This applies to `Cookie::set_path()`, `Cookie::set_domain()`,
+    `CookieBuilder::path()`, and `CookieBuilder::domain()`. Neither attribute
+    can contain these characters, and no encoding applies to them. As such, a
+    value containing a `;` previously injected cookie attributes when written,
+    including with `Cookie::encoded()`:
+
+      * `cookie.set_path("/app; Domain=evil.example")` now sets a `Path` of
+        `/app`, written as `Path=/app`. Previously, it set a `Path` of
+        `/app; Domain=evil.example`, written as
+        `Path=/app; Domain=evil.example`.
+      * `cookie.set_path("/app")` sets a `Path` of `/app`, as before.
+
+    A parsed `Path` or `Domain` is not truncated: it is left as it was parsed.
+
+  * An empty `Max-Age` is now ignored when parsing.
+
+    Previously, `Max-Age=` was parsed as the maximum `Max-Age` and `Max-Age=-`
+    as a `Max-Age` of `0`. As required by RFC 6265bis, the attribute is now
+    ignored in both cases, as if it were not present. Any other `Max-Age` is
+    parsed as before. In particular, a negative `Max-Age`, i.e, `Max-Age=-1`,
+    continues to be parsed as a `Max-Age` of `0`.
+
+  * The docs for `SignedJar::add_original()` and `PrivateJar::add_original()`
+    were corrected.
+
+    The docs stated that the methods are intended to add cookies received from
+    a client. They are not: the methods sign and encrypt the cookie they are
+    given, respectively, so a cookie added in this manner is retrievable from
+    the jar regardless of where it came from. To add cookies received from a
+    client, use `CookieJar::add_original()`. The methods themselves are
+    unchanged.
+
+    The docs now also note that a signed cookie's value is not bound to the
+    cookie's name, that a private cookie's value is, and that neither jar
+    authenticates a cookie's attributes.
+
 ## Version 0.18.3 (Nov 23, 2026)
 
 ### Changes and Fixes
